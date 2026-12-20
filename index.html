@@ -2174,7 +2174,7 @@ async function hydrateFromDBOnce(){
       const { data: activeMissions, error: amErr } = await sb.from('missions').select('*').eq('user_id', TG_ID).eq('status','active').order('created_at', { ascending:false });
       if (amErr) throw amErr;
       if (activeMissions) {
-        state.missions = activeMissions.map(m => ({ title:m.title, type:m.type, progress:m.progress, dbId:m.id, no:m.mission_no||null, startDate:String(m.started_at||m.created_at||'').slice(0,10)||null, mentor:m.mentor||null, reportCount:m.report_count||0, totalDays:m.target_days||null, lastReportDate:m.last_report_date||null, isPublic:!!m.public, boosts:m.boosts||{}, boostState:m.boost_state||{}, targetDate:m.target_date||null, meaning:m.meaning||'', lsBonusAwarded:!!m.ls_bonus_awarded, freq:m.promise_freq||null, freqDays:m.promise_freq_days||[], freqEvent:m.promise_freq_event||'', ticketUrl:m.ticket_image_url||null, promiseVideo:m.promise_video_url||null, involvement:m.involvement||'normal', reportPrompts:m.report_prompts||null }));
+        state.missions = activeMissions.map(m => ({ title:m.title, type:m.type, progress:m.progress, dbId:m.id, no:m.mission_no||null, startDate:String(m.started_at||m.created_at||'').slice(0,10)||null, mentor:m.mentor||null, reportCount:m.report_count||0, totalDays:m.target_days||null, lastReportDate:m.last_report_date||null, missRepairs:m.miss_repairs||0, isPublic:!!m.public, boosts:m.boosts||{}, boostState:m.boost_state||{}, targetDate:m.target_date||null, meaning:m.meaning||'', lsBonusAwarded:!!m.ls_bonus_awarded, freq:m.promise_freq||null, freqDays:m.promise_freq_days||[], freqEvent:m.promise_freq_event||'', ticketUrl:m.ticket_image_url||null, promiseVideo:m.promise_video_url||null, involvement:m.involvement||'normal', reportPrompts:m.report_prompts||null }));
       }
       loadWitnessing();
       loadCoach();
@@ -8785,6 +8785,26 @@ async function loadCoach(){
   } catch(e){}
   if (['home','missionDetail'].includes(state.screen)) safeRender();
 }
+function repairBtn(x){
+  const m = (state.missions||[]).find(mm => mm.dbId === x.mission_id); if (!m) return '';
+  const cost = (m.missRepairs||0) > 0 ? 1000 : 300;
+  return `<button class="coach-ghost" onclick="repairMiss(${x.id})">${tr(`Восстановить за ${cost} Л.С.`, `Restore for ${cost} FH`)}</button>`;
+}
+async function repairMiss(id){
+  const x = (state.coach.misses||[]).find(z => z.id === id); if (!x || !sb) return;
+  let r = null;
+  try { const { data, error } = await sb.rpc('miss_repair', { p_miss: id }); if (error) throw error; r = data; } catch(e){ v2Toast(tr('Не получилось — попробуй ещё раз','Did not work — try again')); return; }
+  if (r && r.ok) {
+    state.coach.misses = state.coach.misses.filter(z => z.id !== id);
+    if (typeof r.ls_total === 'number') state.profile.ls.total = r.ls_total;
+    const m = (state.missions||[]).find(mm => mm.dbId === x.mission_id);
+    if (m) { m.missRepairs = (m.missRepairs||0) + 1; if (!m.lastReportDate || m.lastReportDate < x.day) m.lastReportDate = x.day; }
+    v2Toast(tr(`День восстановлен за ${r.cost} Л.С. — миссия продолжается. Следующий раз — 1000 Л.С.`, `Day restored for ${r.cost} FH — the mission goes on. Next time: 1000 FH`));
+  } else if (r && r.error === 'not_enough_ls') {
+    v2Toast(tr(`Нужно ${r.need} Л.С. — отчитывайся и забирай награды в Радиообмене`, `You need ${r.need} FH — report and claim check-in rewards`));
+  } else { state.coach.misses = state.coach.misses.filter(z => z.id !== id); v2Toast(tr('Уже решено','Already decided')); }
+  render();
+}
 function freezeBtn(id){
   const n = ((state.profile||{}).checkin||{}).freezes || 0;
   return n > 0 ? `<button class="coach-ghost" onclick="freezeMiss(${id})">${tr(`❄ Заморозить день (осталось ${n})`, `❄ Freeze the day (${n} left)`)}</button>` : '';
@@ -8818,7 +8838,7 @@ function coachBanners(){
       <p>${tr('Отчёта не было. Что случилось? Отчитайся сегодня — и миссия идёт дальше. Без отчёта и ответа 3 дня миссия будет засчитана как незавершённая.','There was no report. What happened? Report today and the mission goes on. With no report and no answer for 3 days the mission counts as not completed.')}</p>
       <div class="coach-btns">${mi >= 0 ? `<button class="v2-cta light" onclick="startDailyReport(${mi})"><span>${tr('Отчитаться сейчас','Report now')}</span><span class="v2-orb">${V2_ARROW}</span></button>` : ''}
       ${ticket ? `<button class="coach-ghost" onclick="answerSecondChance(${x.id}, true)">${tr('Использовать билет «Второй шанс»','Use the «Second chance» ticket')}</button>` : ''}
-      ${freezeBtn(x.id)}
+      ${freezeBtn(x.id)}${repairBtn(x)}
       <button class="coach-ghost" onclick="confirmMissFail(${x.id})">${tr('Не получилось — миссия не удалась','Did not work out — mission failed')}</button></div>
     </div>`); return; }
     if (x.status === 'confirm') { out.push(`<div class="coach-card">
@@ -8826,7 +8846,7 @@ function coachBanners(){
       <b>${tr(`За ${v2DateShort(x.day)} нет отчёта по «${v2Esc(m ? m.title : '')}»`, `No report for ${v2DateShort(x.day)} on «${v2Esc(m ? m.title : '')}»`)}</b>
       <p>${tr('Это ежедневная привычка — без отчёта миссия не засчитывается. Подтверди, что так и есть. Если помешало серьёзное — болезнь, нет связи, форс-мажор — напиши в поддержку, сохраним миссию.','This is a daily habit — without a report the mission does not count. Confirm that is the case. If something serious got in the way — illness, no connection, force majeure — contact support and we will keep the mission.')}</p>
       <div class="coach-btns"><button class="v2-cta light" onclick="confirmMissFail(${x.id})"><span>${tr('Да, миссия не удалась','Yes, the mission failed')}</span><span class="v2-orb">${V2_ARROW}</span></button>
-      ${freezeBtn(x.id)}
+      ${freezeBtn(x.id)}${repairBtn(x)}
       <button class="coach-ghost" onclick="go('support')">${tr('Форс-мажор — в поддержку','Force majeure — support')}</button></div>
     </div>`); return; }
     out.push(`<div class="coach-card">
@@ -8834,7 +8854,7 @@ function coachBanners(){
       <b>${tr(`За ${v2DateShort(x.day)} нет отчёта по «${v2Esc(m ? m.title : '')}»`, `No report for ${v2DateShort(x.day)} on «${v2Esc(m ? m.title : '')}»`)}</b>
       <p>${tr('Используем билет — миссия продолжится без провала. Без билета миссия остановится. Если не ответишь за сутки, билет используется сам.','Use the ticket and the mission goes on. Without it the mission stops. No answer in 24 h uses the ticket automatically.')}</p>
       <div class="coach-btns"><button class="v2-cta light" onclick="answerSecondChance(${x.id}, true)"><span>${tr('Да, использовать билет','Yes, use the ticket')}</span><span class="v2-orb">${V2_ARROW}</span></button>
-      ${freezeBtn(x.id)}
+      ${freezeBtn(x.id)}${repairBtn(x)}
       <button class="coach-ghost" onclick="answerSecondChance(${x.id}, false)">${tr('Нет','No')}</button>
       <button class="coach-ghost" onclick="go('support')">${tr('Форс-мажор — в поддержку','Force majeure — support')}</button></div>
     </div>`);
